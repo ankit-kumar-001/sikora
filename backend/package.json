@@ -1,0 +1,31 @@
+{
+  "name": "sikora",
+  "version": "1.0.0",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "db:migrate": "node db/migrate.js",
+    "db:import-json": "node db/importJson.js",
+    "dev": "node --watch server.js",
+    "test": "node --test",
+    "test:unit": "node --test utils/*.test.js",
+    "test:integration": "node --test tests/*.test.js",
+    "start": "node server.js"
+  },
+  "keywords": [
+    "skill-exchange",
+    "express",
+    "websocket"
+  ],
+  "author": "",
+  "license": "ISC",
+  "description": "A simple peer-to-peer skill exchange application",
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.5.0",
+    "express": "^5.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.23.1",
+    "ws": "^8.18.2"
+  }
+}

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: sikora
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        value: "true"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MATCHING_API_URL
+        value: http://127.0.0.1:8000
