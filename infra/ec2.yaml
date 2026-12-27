@@ -1,0 +1,172 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Single-host Sikora lab. No inbound ports. Releases via Systems Manager.
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  ExistingProviderArn:
+    Type: String
+    Default: ''
+    Description: Existing IAM OIDC provider for token.actions.githubusercontent.com, if present
+Conditions:
+  CreateProvider: !Equals [!Ref ExistingProviderArn, '']
+
+Resources:
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Outbound internet only for SSM, packages and telemetry
+      VpcId: !Ref VpcId
+
+  HostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore'
+      Policies:
+        - PolicyName: PublishHealth
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: Sikora
+
+  HostProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref HostRole]
+
+  Host:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ImageId
+      IamInstanceProfile: !Ref HostProfile
+      InstanceType: t3.small
+      CreditSpecification:
+        CPUCredits: standard
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref SecurityGroup]
+          SubnetId: !Ref SubnetId
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            Encrypted: true
+            DeleteOnTermination: true
+            VolumeSize: 16
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: !Ref AWS::StackName
+
+  WriteLogs:
+    Type: AWS::IAM::Policy
+    Properties:
+      Roles: [!Ref HostRole]
+      PolicyName: WriteServiceLogs
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/sikora/${Host}:log-stream:*'
+
+  # This document can only deploy the current main commit of this public repo.
+  Release:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: !Sub '${AWS::StackName}-deploy'
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Deploy the tested main revision on the Sikora host
+        parameters:
+          Revision:
+            type: String
+            allowedPattern: '^[0-9a-f]{40}$'
+        mainSteps:
+          - action: aws:runShellScript
+            name: deploy
+            inputs:
+              timeoutSeconds: '900'
+              runCommand:
+                - !Sub |
+                    #!/bin/bash
+                    set -euo pipefail
+                    exec 9>/run/sikora-deploy.lock
+                    flock -w 60 9
+                    dnf install -y docker git openssl
+                    systemctl enable --now docker
+                    install -d -m 700 /opt/sikora
+                    cd /opt/sikora
+                    git init -q repo
+                    git -C repo fetch --depth=1 https://github.com/ankit-kumar-001/sikora.git refs/heads/main
+                    revision=$(git -C repo rev-parse FETCH_HEAD)
+                    [[ "$revision" == '{{ Revision }}' ]] || { echo 'Revision is no longer main'; exit 1; }
+                    if [[ ! -d "$revision" ]]; then
+                      temp=$(mktemp -d ./release.XXXXXXXX)
+                      git -C repo archive "$revision" | tar -x -C "$temp"
+                      mv "$temp" "$revision"
+                    fi
+                    cd "$revision"
+                    bash infra/ec2/install.sh "$revision" '${Host}' '${AWS::Region}'
+
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [CreateProvider, !Ref GitHubProvider, !Ref ExistingProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:ankit-kumar-001@86831879/sikora@1490118924:ref:refs/heads/main
+      Policies:
+        - PolicyName: RunSikoraRelease
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${Release}'
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Host}'
+              - Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: '*'
+
+Outputs:
+  InstanceId:
+    Value: !Ref Host
+  DeployRoleArn:
+    Value: !GetAtt DeployRole.Arn

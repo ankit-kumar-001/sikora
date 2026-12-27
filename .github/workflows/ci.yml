@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sikora_test
+          POSTGRES_USER: sikora
+          POSTGRES_PASSWORD: ci_only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U sikora -d sikora_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install application dependencies
+        run: |
+          npm ci --prefix backend --ignore-scripts --no-audit
+          python -m pip install -r skill-matching-fastapi/requirements.txt
+      - name: Run Node, PostgreSQL, FastAPI and frontend checks
+        env:
+          DATABASE_URL: postgresql://sikora:ci_only@127.0.0.1:5432/sikora_test
+          DATABASE_SSL: 'false'
+        run: python test.py
+      - name: Check shell scripts and health probe failure cases
+        run: |
+          for script in scripts/*.sh scripts/tests/*.sh infra/ec2/*.sh; do
+            bash -n "$script"
+          done
+          bash scripts/tests/health-check.sh
+          bash scripts/tests/aws-lab.sh
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Scan locked npm dependencies
+        run: npm audit --prefix backend --audit-level=moderate
+      - name: Scan Python requirements including transitive dependencies
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pip install pip-audit==2.10.1
+          python -m pip_audit --strict -r skill-matching-fastapi/requirements.txt
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: sikora_ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate CloudFormation templates
+        run: pipx run --spec cfn-lint==1.64.0 cfn-lint infra/*.yaml
+      - name: Validate EC2 Compose configuration
+        env:
+          POSTGRES_PASSWORD: fixture
+          JWT_SECRET: fixture
+          AWS_REGION: us-east-1
+          INSTANCE_ID: i-1234567890abcdef0
+          REVISION: test
+        run: docker compose -f compose.ec2.yaml config -q
+      - name: Build and start the local stack on a fresh runner
+        run: docker compose up --build -d
+      - name: Check API, matcher, database and catalog
+        run: |
+          for attempt in {1..15}; do
+            if bash scripts/health-check.sh; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs --tail 50
+          exit 1
+      - name: Verify database outage detection and recovery
+        run: |
+          docker compose stop database
+          result=0
+          scripts/health-check.sh > "$RUNNER_TEMP/outage" || result=$?
+          cat "$RUNNER_TEMP/outage"
+          test "$result" = 1
+          grep -q 'check=database status=failed' "$RUNNER_TEMP/outage"
+          grep -q 'check=catalog status=failed' "$RUNNER_TEMP/outage"
+          docker compose start database
+          for attempt in {1..15}; do
+            if scripts/health-check.sh; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Remove disposable CI containers and database volume
+        if: always()
+        run: docker compose down --volumes
+
+  deploy:
+    needs: [test, audit, smoke]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.AWS_DEPLOY_ROLE_ARN != '' && vars.AWS_INSTANCE_ID != '' && vars.AWS_REGION != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency: sikora-ec2
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: sikora-${{ github.run_id }}
+      - name: Deploy the tested commit via Systems Manager
+        env:
+          INSTANCE_ID: ${{ vars.AWS_INSTANCE_ID }}
+        run: bash scripts/release.sh "$INSTANCE_ID" "$GITHUB_SHA"

@@ -1,0 +1,115 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Sikora service logs and alarms for one EC2 instance
+
+Parameters:
+  InstanceId:
+    Type: AWS::EC2::Instance::Id
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: Optional email address for alarm and recovery notifications
+    NoEcho: true
+
+Conditions:
+  Notify: !Not [!Equals [!Ref AlarmEmail, '']]
+
+Resources:
+  ServiceLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/sikora/${InstanceId}'
+      RetentionInDays: 3
+
+  Alerts:
+    Type: AWS::SNS::Topic
+    Condition: Notify
+
+  AlertPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: Notify
+    Properties:
+      Topics: [!Ref Alerts]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref Alerts
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:sikora-${InstanceId}-*'
+
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: Notify
+    Properties:
+      TopicArn: !Ref Alerts
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  ServiceHealth:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'sikora-${InstanceId}-health'
+      AlarmDescription: Check the health timer, application and PostgreSQL logs on the host.
+      Namespace: Sikora
+      MetricName: Healthy
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref InstanceId
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 2
+      ComparisonOperator: LessThanThreshold
+      Threshold: 1
+      TreatMissingData: breaching
+      WarmUpConfiguration:
+        WarmUpPeriodDurationInMinutes: 10
+      AlarmActions: !If [Notify, [!Ref Alerts], []]
+      OKActions: !If [Notify, [!Ref Alerts], []]
+
+  HighCPU:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'sikora-${InstanceId}-cpu'
+      AlarmDescription: Investigate sustained CPU load with docker stats and top.
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref InstanceId
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 80
+      TreatMissingData: missing
+      AlarmActions: !If [Notify, [!Ref Alerts], []]
+      OKActions: !If [Notify, [!Ref Alerts], []]
+
+  FailedStatusCheck:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'sikora-${InstanceId}-status'
+      AlarmDescription: Inspect EC2 system and instance status checks for host or network problems.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref InstanceId
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: missing
+      AlarmActions: !If [Notify, [!Ref Alerts], []]
+      OKActions: !If [Notify, [!Ref Alerts], []]
+
+Outputs:
+  LogGroupName:
+    Value: !Ref ServiceLogs

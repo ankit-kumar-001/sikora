@@ -2,6 +2,10 @@
 .gitignore
 .DS_Store
 .env
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
 .venv
 **/node_modules
 **/__pycache__

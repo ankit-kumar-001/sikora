@@ -8,9 +8,16 @@ if (!process.env.DATABASE_URL) {
 
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  connectionTimeoutMillis: 5000,
   ssl: process.env.DATABASE_SSL === 'true'
     ? { rejectUnauthorized: false }
     : false,
+});
+
+// pg retires disconnected idle clients. Keep the API alive while the database
+// recovers so the next request can acquire a fresh connection.
+pool.on('error', (error) => {
+  console.error('PostgreSQL idle connection lost', error.code || error.name);
 });
 
 export async function withTransaction(work) {

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Sikora once per minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+Unit=sikora-health.service
+
+[Install]
+WantedBy=timers.target

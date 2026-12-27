@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Sikora and publish its CloudWatch health sample
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sikora/current
+EnvironmentFile=/opt/sikora/current/.env
+ExecStart=/bin/bash infra/ec2/publish-health.sh
+TimeoutStartSec=50

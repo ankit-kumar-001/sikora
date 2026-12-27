@@ -1,0 +1,51 @@
+name: sikora
+x-logs: &logs
+  awslogs-region: ${AWS_REGION:?missing region}
+  awslogs-group: /sikora/${INSTANCE_ID:?missing instance}
+  mode: non-blocking
+  max-buffer-size: 2m
+
+services:
+  database:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sikora
+      POSTGRES_DB: sikora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing database password}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "sikora", "-d", "sikora"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    logging:
+      driver: awslogs
+      options:
+        <<: *logs
+        awslogs-stream: database
+
+  app:
+    image: sikora-app:${REVISION:?missing release}
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      PORT: 4000
+      DATABASE_URL: postgresql://sikora:${POSTGRES_PASSWORD:?missing database password}@database:5432/sikora
+      DATABASE_SSL: "false"
+      JWT_SECRET: ${JWT_SECRET:?missing token secret}
+      MATCHING_API_URL: http://127.0.0.1:8000
+    ports:
+      - "127.0.0.1:4000:4000"
+    logging:
+      driver: awslogs
+      options:
+        <<: *logs
+        awslogs-stream: app
+
+volumes:
+  postgres:

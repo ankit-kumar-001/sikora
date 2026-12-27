@@ -1,5 +1,7 @@
 # Sikora
 
+[![CI](https://github.com/ankit-kumar-001/sikora/actions/workflows/ci.yml/badge.svg)](https://github.com/ankit-kumar-001/sikora/actions/workflows/ci.yml)
+
 Sikora is a small peer-to-peer learning community. Members list what they can teach and what they want to learn, discover complementary people, start an exchange, and chat in real time.
 
 The project is intentionally simple:
@@ -8,6 +10,23 @@ The project is intentionally simple:
 - **Backend:** Node.js/Express for the REST API, static frontend, and WebSocket chat
 - **Storage:** PostgreSQL using readable, parameterized raw SQL
 - **Matching:** a small Python/FastAPI service using complementary skill overlap and TF-IDF profile similarity
+
+## Operations and deployment
+
+The [GitHub Actions workflow](.github/workflows/ci.yml) tests the application,
+audits dependencies, validates the AWS templates and starts a disposable
+Docker Compose stack on Linux. It stops PostgreSQL and verifies detection
+and recovery. Only successful pushes to `main` with the three AWS repository
+variables set can trigger the EC2 release job.
+
+- [EC2 deployment and cleanup](docs/aws-lab.md) covers the single-host lab and GitHub OIDC.
+- [CloudWatch monitoring](docs/monitoring.md) covers logs, service health, CPU and EC2 alarms.
+- [Incident reports](docs/incidents.md) include evidence from two local outage drills.
+
+With the Compose stack running, execute `scripts/health-check.sh` from the
+repository root. It checks Express, FastAPI, a PostgreSQL query and the
+database-backed catalog. Exit codes are 0 for healthy, 1 for a failed probe
+and 2 for invalid configuration or a missing command.
 
 ## Backend structure
 
@@ -57,7 +76,7 @@ Open [http://localhost:4000](http://localhost:4000). Create two accounts with co
 
 This option requires a PostgreSQL server matching `DATABASE_URL` in `backend/.env`.
 
-## Deploy for free
+## Alternative deployment on Render
 
 The included `render.yaml` deploys the complete app as one Docker web service on
 Render's Free plan. Create a PostgreSQL database on Neon Free and provide its
